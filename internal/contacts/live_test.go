@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/ProtonMail/gopenpgp/v2/crypto"
 	"github.com/emersion/go-vcard"
 
 	"github.com/develonrails/carbonate/internal/contacts"
@@ -162,5 +163,34 @@ func TestContactsAreEncryptedToTheUserKey(t *testing.T) {
 
 	if _, err := stored.Cards.Merge(conn.UserKR); err != nil {
 		t.Fatalf("Proton could not open the contact carbonate wrote: %v", err)
+	}
+}
+
+// An account that has replaced its key keeps the old one, to read what was
+// written with it. Proton refuses a contact encrypted to both.
+func TestPutWithAReplacedUserKey(t *testing.T) {
+	conn := protontest.New(t).Connect(t)
+	ctx := context.Background()
+
+	old, err := crypto.GenerateKey("old", "old@example.com", "x25519", 0)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+
+	if err := conn.UserKR.AddKey(old); err != nil {
+		t.Fatalf("AddKey: %v", err)
+	}
+
+	if _, _, err := contacts.Put(ctx, conn, card("one@example.com", "Jan Jansen")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	all, _, err := contacts.List(ctx, conn)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+
+	if len(all) != 1 {
+		t.Errorf("got %d contacts, want 1", len(all))
 	}
 }
