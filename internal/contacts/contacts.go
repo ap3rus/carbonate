@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -306,6 +307,51 @@ func findByUID(ctx context.Context, conn *proton.Conn, uid string) (*Contact, er
 	return nil, nil
 }
 
+// ToV3 returns a copy of the card as vCard 3.0.
+//
+// Proton stores 4.0, but 3.0 is the version every CardDAV server has to
+// support (RFC 6352 §3) and the only one Contacts on macOS reads: it skips a
+// 4.0 card and shows nothing. split turns what a client writes back into 4.0.
+func ToV3(card vcard.Card) vcard.Card {
+	card = clone(card)
+	card.SetValue(vcard.FieldVersion, "3.0")
+
+	// 3.0 requires a name. An empty one leaves the client to read FN.
+	if len(card[vcard.FieldName]) == 0 {
+		card.SetValue(vcard.FieldName, ";;;;")
+	}
+
+	for name, fields := range card {
+		for _, f := range fields {
+			// 3.0 can only say "preferred", not in which order.
+			if pref := f.Params.Get(vcard.ParamPreferred); pref != "" {
+				delete(f.Params, vcard.ParamPreferred)
+
+				if pref == "1" && !f.Params.HasType("pref") {
+					f.Params.Add(vcard.ParamType, "pref")
+				}
+			}
+
+			if number, ok := strings.CutPrefix(f.Value, "tel:"); ok && name == vcard.FieldTelephone {
+				delete(f.Params, vcard.ParamValue)
+				f.Value = number
+			}
+
+			// A photo is a data URI in 4.0, and bare base64 in 3.0.
+			if kind, data, ok := strings.Cut(f.Value, ";base64,"); ok && strings.HasPrefix(kind, "data:") {
+				_, format, _ := strings.Cut(kind, "/")
+
+				delete(f.Params, vcard.ParamValue)
+				f.Params.Set("ENCODING", "b")
+				f.Params.Set(vcard.ParamType, strings.ToUpper(format))
+				f.Value = data
+			}
+		}
+	}
+
+	return card
+}
+
 // split divides a vCard into the cards Proton stores.
 func split(kr *crypto.KeyRing, card vcard.Card) (api.Cards, error) {
 	card = clone(card)
@@ -457,6 +503,12 @@ func clone(card vcard.Card) vcard.Card {
 
 		for _, f := range fields {
 			field := *f
+
+			field.Params = make(vcard.Params, len(f.Params))
+			for param, values := range f.Params {
+				field.Params[param] = slices.Clone(values)
+			}
+
 			copied = append(copied, &field)
 		}
 
