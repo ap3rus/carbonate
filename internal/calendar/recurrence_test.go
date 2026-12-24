@@ -78,6 +78,22 @@ func TestRecurrenceIDParsing(t *testing.T) {
 	}
 }
 
+// Calendar apps name the occurrence in the series' own time zone. Read as
+// zero, the exception is taken for the series and Proton refuses the write.
+func TestRecurrenceIDResolvesItsTimeZone(t *testing.T) {
+	ics := strings.Replace(seriesWithException, "RECURRENCE-ID:20261110T090000Z", "RECURRENCE-ID;TZID=Europe/Amsterdam:20261110T100000", 1)
+
+	events, err := parseEvents(ics)
+	if err != nil {
+		t.Fatalf("parseEvents: %v", err)
+	}
+
+	// 2026-11-10T09:00:00Z
+	if got := recurrenceIDOf(events[1]); got != 1794301200 {
+		t.Errorf("recurrence id = %d, want the occurrence's Unix time", got)
+	}
+}
+
 // A date-only recurrence id belongs to a full-day series.
 func TestRecurrenceIDAcceptsADateOnlyValue(t *testing.T) {
 	ics := strings.Replace(seriesWithException, "RECURRENCE-ID:20261110T090000Z", "RECURRENCE-ID;VALUE=DATE:20261110", 1)

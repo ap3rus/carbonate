@@ -733,12 +733,11 @@ func recurrenceIDOf(event *ical.Event) int64 {
 		return 0
 	}
 
-	when, err := time.Parse("20060102T150405Z", strings.TrimSpace(prop.Value))
-	if err != nil {
-		// Also accept a date-only value, which a full-day series uses.
-		if when, err = time.Parse("20060102", strings.TrimSpace(prop.Value)); err != nil {
-			return 0
-		}
+	// Clients send it in the series' own time zone, or as a date for a
+	// full-day series; only a series kept in UTC has a UTC value here.
+	when, ok := absoluteTime(prop)
+	if !ok {
+		return 0
 	}
 
 	return when.Unix()
