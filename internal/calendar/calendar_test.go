@@ -184,6 +184,24 @@ func TestICSKeepsRepeatableProperties(t *testing.T) {
 	}
 }
 
+// EXDATE is written to two cards, so both copies come back on a read. Serving
+// both makes the client save both, and the next read returns four.
+func TestICSDropsTheSecondCopyOfAnExdate(t *testing.T) {
+	e := Event{Properties: []string{
+		"UID:abc@proton.me",
+		"EXDATE;TZID=Europe/Amsterdam:20260916T120000",
+		"EXDATE;TZID=Europe/Amsterdam:20260917T120000",
+		"EXDATE;TZID=Europe/Amsterdam:20260916T120000",
+		"EXDATE;TZID=Europe/Amsterdam:20260917T120000",
+	}}
+
+	for name, got := range map[string]string{"alone": e.ICS(), "with exceptions": Merge([]Event{e, {}})} {
+		if n := strings.Count(got, "EXDATE"); n != 2 {
+			t.Errorf("%s: EXDATE appears %d times, want 2\n%s", name, n, got)
+		}
+	}
+}
+
 // X- properties are vendor extensions whose cardinality we cannot know.
 func TestICSKeepsExtensionProperties(t *testing.T) {
 	var e Event
