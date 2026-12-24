@@ -1,6 +1,7 @@
 package contacts
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -332,5 +333,55 @@ func TestLabelsFollowCategories(t *testing.T) {
 
 	if got := labelsFor(card); got != labelsInclude {
 		t.Errorf("labelsFor with categories = %d, want %d", got, labelsInclude)
+	}
+}
+
+// Contacts on macOS skips a 4.0 card, so what is served has to be 3.0 in
+// substance and not just in its version line.
+func TestToV3(t *testing.T) {
+	const stored = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:one@example.com\r\nFN:Jan Jansen\r\n" +
+		"EMAIL;PREF=1:jan@example.com\r\nEMAIL;PREF=2;TYPE=work:work@example.com\r\n" +
+		"TEL;VALUE=uri;TYPE=cell:tel:+31600000000\r\n" +
+		"PHOTO:data:image/jpeg;base64,aGVsbG8=\r\nEND:VCARD\r\n"
+
+	decode := func() vcard.Card {
+		card, err := vcard.NewDecoder(strings.NewReader(stored)).Decode()
+		if err != nil {
+			t.Fatalf("Decode: %v", err)
+		}
+
+		return card
+	}
+
+	card := decode()
+
+	var buf strings.Builder
+	if err := vcard.NewEncoder(&buf).Encode(ToV3(card)); err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+
+	got := buf.String()
+
+	for _, want := range []string{
+		"VERSION:3.0\r\n",
+		"N:;;;;\r\n",
+		"FN:Jan Jansen\r\n",
+		"EMAIL;TYPE=pref:jan@example.com\r\n",
+		"EMAIL;TYPE=work:work@example.com\r\n",
+		"TEL;TYPE=cell:+31600000000\r\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+
+	photo := ToV3(card).Get(vcard.FieldPhoto)
+	if photo.Value != "aGVsbG8=" || photo.Params.Get("ENCODING") != "b" || photo.Params.Get(vcard.ParamType) != "JPEG" {
+		t.Errorf("photo = %q %v", photo.Value, photo.Params)
+	}
+
+	// The card comes from the cache, so the conversion must leave it alone.
+	if !reflect.DeepEqual(card, decode()) {
+		t.Errorf("the original changed to %v", card)
 	}
 }

@@ -190,7 +190,7 @@ func object(c contacts.Contact) carddav.AddressObject {
 		Path:    objectPath(c.UID),
 		ModTime: c.Modified,
 		ETag:    etag(c),
-		Card:    c.Card,
+		Card:    contacts.ToV3(c.Card),
 	}
 }
 
