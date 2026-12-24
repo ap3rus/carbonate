@@ -67,11 +67,22 @@ const supportedReportSet = `<supported-report-set xmlns="DAV:">` +
 // leaves PUT out of the Allow header. Without them Evolution shows the
 // address book and never writes to it — or syncs it.
 func (b *Backend) Handler() http.Handler {
-	return davcompat.Wrap(&carddav.Handler{Backend: b, Prefix: prefix}, davcompat.Options{
+	h := davcompat.Wrap(&carddav.Handler{Backend: b, Prefix: prefix}, davcompat.Options{
 		SupportedReports: supportedReportSet,
 		CTag:             b.ctag,
 	})
+
+	// A multiget looks up every contact separately. Proton is asked for the
+	// change token once per request, not once per contact.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := sync.OnceValues(func() (string, error) { return b.store.ChangeToken(r.Context()) })
+
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), tokenKey{}, token)))
+	})
 }
+
+// tokenKey holds the request's change token in its context.
+type tokenKey struct{}
 
 // ctag returns a token that changes whenever anything in the address book
 // does.
@@ -131,20 +142,26 @@ func (b *Backend) DeleteAddressBook(ctx context.Context, p string) error {
 	return webdav.NewHTTPError(http.StatusForbidden, fmt.Errorf("Proton's address book cannot be deleted"))
 }
 
-// list returns the account's contacts.
-//
-// Proton has no change token for contacts, so this caches only within a
-// single request burst: the token is fixed, and the entry is dropped whenever
-// carbonate writes.
+// list returns the account's contacts, refetching only when the change token
+// says something has moved. It is the token the ctag is built from, so a
+// client that was told of a change is also given it.
 func (b *Backend) list(ctx context.Context) ([]contacts.Contact, error) {
-	return b.cache.Get(ctx, "contacts", contactsToken, func(ctx context.Context) ([]contacts.Contact, error) {
+	changeToken, ok := ctx.Value(tokenKey{}).(func() (string, error))
+	if !ok {
+		changeToken = func() (string, error) { return b.store.ChangeToken(ctx) }
+	}
+
+	token, err := changeToken()
+	if err != nil {
+		// Without a token there is no way to tell stale from current, so
+		// serve fresh data rather than risk serving old.
+		token = ""
+	}
+
+	return b.cache.Get(ctx, "contacts", token, func(ctx context.Context) ([]contacts.Contact, error) {
 		return b.store.Contacts(ctx)
 	})
 }
-
-// contactsToken stands in for a change token Proton does not offer. The cache
-// therefore holds contacts until a write drops them.
-const contactsToken = "contacts"
 
 func objectPath(uid string) string {
 	return bookPath + url.PathEscape(uid) + ".vcf"
