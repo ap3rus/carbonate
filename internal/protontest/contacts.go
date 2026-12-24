@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	api "github.com/ProtonMail/go-proton-api"
+	"github.com/ProtonMail/gopenpgp/v2/crypto"
 )
 
 // contacts is carbonate's stand-in for Proton's contact store.
@@ -118,6 +119,15 @@ func (s *Server) createContacts(w http.ResponseWriter, r *http.Request) {
 	// One contact per entry, however many cards it carries. That is the whole
 	// correction: a contact is its set of cards.
 	for i, entry := range req.Contacts {
+		if !oneRecipient(entry.Cards) {
+			responses = append(responses, api.CreateContactsRes{
+				Index:    i,
+				Response: api.CreateContactResp{APIError: api.APIError{Code: 2060, Message: "Invalid PGP packets"}},
+			})
+
+			continue
+		}
+
 		s.contacts.next++
 
 		one := &contact{
@@ -142,6 +152,27 @@ func (s *Server) createContacts(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, map[string]any{"Code": 1001, "Responses": responses})
+}
+
+// oneRecipient reports whether every encrypted card is encrypted to a single
+// key. Proton refuses a contact that is encrypted to more.
+func oneRecipient(cards api.Cards) bool {
+	for _, card := range cards {
+		if card.Type&api.CardTypeEncrypted == 0 {
+			continue
+		}
+
+		message, err := crypto.NewPGPMessageFromArmored(card.Data)
+		if err != nil {
+			return false
+		}
+
+		if ids, ok := message.GetEncryptionKeyIDs(); !ok || len(ids) != 1 {
+			return false
+		}
+	}
+
+	return true
 }
 
 func (s *Server) getOrUpdateContact(w http.ResponseWriter, r *http.Request, id string) {
