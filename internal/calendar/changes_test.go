@@ -227,3 +227,36 @@ func TestIsOver(t *testing.T) {
 		}
 	}
 }
+
+// An answer to an older SEQUENCE than the event has is ignored by Proton, so
+// it may only move when the times do. An exception may not be behind either.
+func TestSequenceFollowsTheTimes(t *testing.T) {
+	const alarm = "BEGIN:VALARM\nACTION:DISPLAY\nTRIGGER:-PT5M\nEND:VALARM\nEND:VEVENT"
+
+	ck := calendarKeys(t)
+	stored := kept(t, ourMeeting, ck)
+	series := kept(t, strings.Replace(ourMeeting, "SEQUENCE:3", "SEQUENCE:6", 1), ck)
+
+	for name, test := range map[string]struct {
+		old, new         string
+		existing, series *rawEvent
+		want             string
+	}{
+		"a reminder":                    {"END:VEVENT", alarm, stored, stored, "3"},
+		"a title, raised by the client": {"SEQUENCE:3\nSUMMARY:Standup", "SEQUENCE:9\nSUMMARY:Planning", stored, stored, "3"},
+		"another time":                  {"20260916T110000", "20260916T100000", stored, stored, "4"},
+		"it repeats":                    {"SEQUENCE:3", "RRULE:FREQ=DAILY\nSEQUENCE:0", stored, stored, "4"},
+		"a new exception":               {"SEQUENCE:3", "SEQUENCE:0", nil, series, "6"},
+		"an exception as it was":        {"", "", stored, series, "6"},
+	} {
+		event := parse(t, strings.Replace(ourMeeting, test.old, test.new, 1))
+
+		if err := normaliseSequence(event, test.existing, test.series); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		if got := event.Props.Get("SEQUENCE").Value; got != test.want {
+			t.Errorf("%s: SEQUENCE %s, want %s", name, got, test.want)
+		}
+	}
+}

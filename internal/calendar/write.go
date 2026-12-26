@@ -191,6 +191,10 @@ func putOne(ctx context.Context, conn *proton.Conn, calendarID string, event *ic
 
 	updated := updatedGuests(event, existing, keys, time.Now())
 
+	if err := normaliseSequence(event, existing, series); err != nil {
+		return "", false, err
+	}
+
 	data, err := buildEvent(ctx, event, keys, existing, conn.PublicKeyRing)
 	if err != nil {
 		return "", false, err
@@ -470,10 +474,6 @@ func parseEvent(ics string) (*ical.Event, error) {
 type addressKeys func(ctx context.Context, address string) (*crypto.KeyRing, error)
 
 func buildEvent(ctx context.Context, event *ical.Event, keys *proton.CalendarKeys, existing *rawEvent, lookup addressKeys) (*eventData, error) {
-	if err := normaliseSequence(event, existing); err != nil {
-		return nil, err
-	}
-
 	ensureOrganizer(event, keys.Email)
 	ensureStamp(event)
 
@@ -1130,14 +1130,20 @@ func unknownProps(event *ical.Event, known []string) []string {
 	return out
 }
 
-// normaliseSequence makes sure SEQUENCE is present, plainly encoded, and — on
-// an update — strictly greater than the stored event's.
+// normaliseSequence makes sure SEQUENCE is present, plainly encoded, and goes
+// up when the times of an event do change, and only then.
 //
-// Proton *silently* drops an edit whose SEQUENCE does not increase: no error,
-// no changed event. Clients do not reliably bump it, so carbonate must. And
-// the value has to be bare, because "SEQUENCE;VALUE=TEXT:1", which go-ical's
+// It says which times a guest answered to. Proton refuses new ones under the
+// old number, and ignores an answer that carries an older number than the
+// event has. Raising it for a new title or reminder would therefore lose every
+// answer still to come, so it stays, whatever the client makes of it. Proton's
+// web client does the same.
+//
+// An exception may not be behind its series, which Proton refuses as well.
+//
+// The value has to be bare, because "SEQUENCE;VALUE=TEXT:1", which go-ical's
 // SetText produces, earns a 500.
-func normaliseSequence(event *ical.Event, existing *rawEvent) error {
+func normaliseSequence(event *ical.Event, existing, series *rawEvent) error {
 	next := 0
 
 	if p := event.Props.Get("SEQUENCE"); p != nil {
@@ -1152,14 +1158,46 @@ func normaliseSequence(event *ical.Event, existing *rawEvent) error {
 			return err
 		}
 
-		if current+1 > next {
-			next = current + 1
+		if sameTimes(event, signedEvent(existing)) {
+			next = current
+		} else {
+			next = max(next, current+1)
 		}
 	}
 
-	event.Props.Set(&ical.Prop{Name: "SEQUENCE", Value: strconv.Itoa(next)})
+	if series != nil {
+		least, err := storedSequence(series)
+		if err != nil {
+			return err
+		}
+
+		next = max(next, least)
+	}
+
+	setSequence(event, next)
 
 	return nil
+}
+
+func setSequence(event *ical.Event, n int) {
+	event.Props.Set(&ical.Prop{Name: "SEQUENCE", Value: strconv.Itoa(n)})
+}
+
+// signedEvent returns the part of a stored event that holds its times, which is
+// signed but not encrypted. An empty event stands in for one that is not there
+// or cannot be read.
+func signedEvent(existing *rawEvent) *ical.Event {
+	for _, part := range existing.SharedEvents {
+		if part.Type&api.CalendarEventTypeEncrypted != 0 || part.Data == "" {
+			continue
+		}
+
+		if event, err := parseEvent(part.Data); err == nil {
+			return event
+		}
+	}
+
+	return ical.NewEvent()
 }
 
 // storedSequence reads SEQUENCE from the stored event.

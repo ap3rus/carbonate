@@ -197,7 +197,7 @@ func TestPickAlwaysCarriesIdentity(t *testing.T) {
 func TestNormaliseSequenceEmitsBareValue(t *testing.T) {
 	event := parse(t, fullEvent)
 
-	if err := normaliseSequence(event, nil); err != nil {
+	if err := normaliseSequence(event, nil, nil); err != nil {
 		t.Fatalf("normaliseSequence: %v", err)
 	}
 
@@ -215,7 +215,7 @@ func TestNormaliseSequenceEmitsBareValue(t *testing.T) {
 func TestNormaliseSequencePreservesExistingValue(t *testing.T) {
 	event := parse(t, strings.Replace(fullEvent, "UID:test@carbonate.local", "UID:test@carbonate.local\nSEQUENCE:7", 1))
 
-	if err := normaliseSequence(event, nil); err != nil {
+	if err := normaliseSequence(event, nil, nil); err != nil {
 		t.Fatalf("normaliseSequence: %v", err)
 	}
 
@@ -224,8 +224,8 @@ func TestNormaliseSequencePreservesExistingValue(t *testing.T) {
 	}
 }
 
-// Proton silently discards an update whose SEQUENCE does not increase, so a
-// client that never bumps it would see its edits vanish without an error.
+// Proton refuses new times whose SEQUENCE does not increase, so the edits of a
+// client that never bumps it would be refused.
 func TestNormaliseSequenceOutrunsStoredValue(t *testing.T) {
 	stored := &rawEvent{CalendarEvent: api.CalendarEvent{
 		SharedEvents: []api.CalendarEventPart{{
@@ -237,7 +237,7 @@ func TestNormaliseSequenceOutrunsStoredValue(t *testing.T) {
 	// The client sends SEQUENCE:0, as many do on every edit.
 	event := parse(t, fullEvent)
 
-	if err := normaliseSequence(event, stored); err != nil {
+	if err := normaliseSequence(event, stored, nil); err != nil {
 		t.Fatalf("normaliseSequence: %v", err)
 	}
 
@@ -257,7 +257,7 @@ func TestNormaliseSequenceKeepsHigherClientValue(t *testing.T) {
 
 	event := parse(t, strings.Replace(fullEvent, "UID:test@carbonate.local", "UID:test@carbonate.local\nSEQUENCE:9", 1))
 
-	if err := normaliseSequence(event, stored); err != nil {
+	if err := normaliseSequence(event, stored, nil); err != nil {
 		t.Fatalf("normaliseSequence: %v", err)
 	}
 
