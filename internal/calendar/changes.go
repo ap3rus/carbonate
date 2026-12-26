@@ -125,10 +125,6 @@ func cancellations(events []rawEvent, keys *proton.CalendarKeys, now time.Time) 
 		}
 
 		event, err := storedEvent(existing, keys)
-		if err == nil {
-			err = normaliseSequence(event, existing)
-		}
-
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "carbonate: could not read the event being deleted, so its guests will not be told: %v\n", err)
 
@@ -153,8 +149,11 @@ func cancellations(events []rawEvent, keys *proton.CalendarKeys, now time.Time) 
 			continue
 		}
 
+		if n, err := storedSequence(existing); err == nil {
+			setSequence(event, n+1)
+		}
+
 		withoutZones(event)
-		event.Props.Set(&ical.Prop{Name: "DTSTAMP", Value: utc(now)})
 
 		out = append(out, cancellation{event: event, guests: guests})
 	}
