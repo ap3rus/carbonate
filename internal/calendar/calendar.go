@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -355,9 +356,47 @@ func Events(ctx context.Context, conn *proton.Conn, calendarID string) ([]Event,
 		return nil, nil, err
 	}
 
-	raw, err := fetchAll(ctx, conn, calendarID)
+	raw, err := fetchAll(ctx, conn, calendarID, "")
 	if err != nil {
 		return nil, nil, err
+	}
+
+	events, unreadable := decodeAll(raw, keys.CalKR, keys.AddrKR)
+
+	return events, unreadable, nil
+}
+
+// Reread returns the events with the given UIDs, exceptions included, and
+// those with the given event ids. A UID that is gone yields nothing; an id
+// that is gone is an error, since Proton answers it with one.
+//
+// Listing a calendar takes Proton seconds for every hundred events, and
+// looking one up takes a fraction of one.
+func Reread(ctx context.Context, conn *proton.Conn, calendarID string, uids, ids []string) ([]Event, []string, error) {
+	keys, err := conn.CalendarKeys(ctx, calendarID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var raw []rawEvent
+
+	for _, uid := range uids {
+		found, err := fetchAll(ctx, conn, calendarID, uid)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		raw = append(raw, found...)
+	}
+
+	for _, id := range ids {
+		var res struct{ Event rawEvent }
+
+		if err := conn.Get(ctx, "/calendar/v1/"+calendarID+"/events/"+id, &res); err != nil {
+			return nil, nil, fmt.Errorf("fetching event: %w", err)
+		}
+
+		raw = append(raw, res.Event)
 	}
 
 	events, unreadable := decodeAll(raw, keys.CalKR, keys.AddrKR)
@@ -393,7 +432,7 @@ func decodeAll(raw []rawEvent, calKR, addrKR *crypto.KeyRing) ([]Event, []string
 // GetAllCalendarEvents unusable, so carbonate pages by hand.
 const pageSize = 100
 
-func fetchAll(ctx context.Context, conn *proton.Conn, calendarID string) ([]rawEvent, error) {
+func fetchAll(ctx context.Context, conn *proton.Conn, calendarID, uid string) ([]rawEvent, error) {
 	var all []rawEvent
 
 	for page := 0; ; page++ {
@@ -402,6 +441,9 @@ func fetchAll(ctx context.Context, conn *proton.Conn, calendarID string) ([]rawE
 		}
 
 		path := fmt.Sprintf("/calendar/v1/%s/events?Page=%d&PageSize=%d", calendarID, page, pageSize)
+		if uid != "" {
+			path += "&UID=" + url.QueryEscape(uid)
+		}
 
 		if err := conn.Get(ctx, path, &res); err != nil {
 			return nil, fmt.Errorf("fetching events: %w", err)
