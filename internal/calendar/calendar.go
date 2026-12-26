@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -401,9 +402,36 @@ func Reread(ctx context.Context, conn *proton.Conn, calendarID string, uids, ids
 		raw = append(raw, res.Event)
 	}
 
+	raw = uniqueByID(raw)
+
+	// As in Events. Without it an event on the calendar's default reminders
+	// is served with none, and a client that saves it back switches them off
+	// at Proton for good.
+	applyDefaults(ctx, conn, calendarID, raw)
+
 	events, unreadable := decodeAll(raw, keys.CalKR, keys.AddrKR)
 
 	return events, unreadable, nil
+}
+
+// uniqueByID keeps the first of each event.
+//
+// Reread can be handed one event twice: by its UID, and by its own id, when
+// Proton reports it beside another event of the same UID, such as a new
+// exception next to its series. Kept twice, it would be served as two copies
+// of one occurrence until the calendar is next listed.
+func uniqueByID(raw []rawEvent) []rawEvent {
+	seen := make(map[string]bool, len(raw))
+
+	return slices.DeleteFunc(raw, func(e rawEvent) bool {
+		if seen[e.ID] {
+			return true
+		}
+
+		seen[e.ID] = true
+
+		return false
+	})
 }
 
 // decodeAll decodes what it can and names what it cannot.
