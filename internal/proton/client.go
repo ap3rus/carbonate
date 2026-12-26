@@ -465,8 +465,17 @@ func (c *Conn) ContactKeyRing(ctx context.Context) (*crypto.KeyRing, error) {
 // Reading stays broader — see ContactKeyRing — because contacts written
 // before this, or by a client that made the same assumption, are still on the
 // address key and should keep opening.
-func (c *Conn) ContactWriteKeyRing() *crypto.KeyRing {
-	return c.UserKR
+//
+// Only the first key, the account's primary one. An account that has replaced
+// its key still holds the old one, and Proton refuses a contact encrypted to
+// both with code 2060, "Invalid PGP packets".
+func (c *Conn) ContactWriteKeyRing() (*crypto.KeyRing, error) {
+	kr, err := c.UserKR.FirstKey()
+	if err != nil {
+		return nil, fmt.Errorf("selecting the primary user key: %w", err)
+	}
+
+	return kr, nil
 }
 
 // PrimaryAddressKeyRing unlocks the keys of the account's primary address.

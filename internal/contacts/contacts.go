@@ -88,6 +88,9 @@ const (
 	labelsInclude = 1
 )
 
+// codeOK is Proton's success code for one contact in a batch.
+const codeOK = 1000
+
 // labelsFor reports whether Proton should act on the contact's categories.
 func labelsFor(card vcard.Card) int {
 	if len(card[vcard.FieldCategories]) == 0 {
@@ -219,7 +222,10 @@ func uidOf(card vcard.Card, raw api.Contact) string {
 // Put creates a contact, or replaces the one with the same UID. It reports
 // whether the contact was created.
 func Put(ctx context.Context, conn *proton.Conn, card vcard.Card) (id string, created bool, err error) {
-	kr := conn.ContactWriteKeyRing()
+	kr, err := conn.ContactWriteKeyRing()
+	if err != nil {
+		return "", false, err
+	}
 
 	uid := card.Value(vcard.FieldUID)
 	if uid == "" {
@@ -255,6 +261,12 @@ func Put(ctx context.Context, conn *proton.Conn, card vcard.Card) (id string, cr
 
 	if len(res) != 1 {
 		return "", false, fmt.Errorf("expected one create response, got %d", len(res))
+	}
+
+	// The endpoint answers 200 even when the contact was refused, so the
+	// entry's own code is the real verdict.
+	if r := res[0].Response; r.Code != codeOK {
+		return "", false, fmt.Errorf("Proton refused the contact: %s (code %d)", r.Message, r.Code)
 	}
 
 	return res[0].Response.Contact.ID, true, nil
