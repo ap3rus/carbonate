@@ -177,8 +177,12 @@ func putOne(ctx context.Context, conn *proton.Conn, calendarID string, event *ic
 		return "", false, err
 	}
 
-	existing, err := findEvent(ctx, conn, calendarID, uid, recurrenceIDOf(event))
+	existing, series, err := findEvent(ctx, conn, calendarID, uid, recurrenceIDOf(event))
 	if err != nil {
+		return "", false, err
+	}
+
+	if err := checkInvitation(event, existing, series, keys); err != nil {
 		return "", false, err
 	}
 
@@ -194,6 +198,10 @@ func putOne(ctx context.Context, conn *proton.Conn, calendarID string, event *ic
 		if err != nil || followsDefaults(data.Notifications, d.of(existing)) {
 			data.Notifications = nil
 		}
+	}
+
+	if isInvitation(existing) {
+		return existing.ID, false, putReminders(ctx, conn, calendarID, existing, data.Notifications)
 	}
 
 	var entry any
@@ -338,24 +346,32 @@ func sync(ctx context.Context, conn *proton.Conn, calendarID, memberID string, e
 }
 
 // findEvent locates an event by UID and, for an exception to a recurring
-// series, by which occurrence it replaces.
+// series, by which occurrence it replaces. It returns the series as well.
 //
 // Matching on UID alone conflates a series with its exceptions: they share a
 // UID by design, so a write meant for one occurrence would rewrite the whole
 // series instead — which Proton refuses, since an event cannot be both.
-func findEvent(ctx context.Context, conn *proton.Conn, calendarID, uid string, recurrenceID int64) (*rawEvent, error) {
+func findEvent(ctx context.Context, conn *proton.Conn, calendarID, uid string, recurrenceID int64) (event, series *rawEvent, err error) {
 	events, err := fetchAll(ctx, conn, calendarID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	for i := range events {
-		if events[i].UID == uid && events[i].RecurrenceID == recurrenceID {
-			return &events[i], nil
+		if events[i].UID != uid {
+			continue
+		}
+
+		if events[i].RecurrenceID == recurrenceID {
+			event = &events[i]
+		}
+
+		if events[i].RecurrenceID == 0 {
+			series = &events[i]
 		}
 	}
 
-	return nil, nil
+	return event, series, nil
 }
 
 // parseEvents extracts the components of an iCalendar object, series first.
@@ -755,7 +771,8 @@ func recurrenceIDOf(event *ical.Event) int64 {
 }
 
 // ensureOrganizer names us as organiser when the event invites people and the
-// client did not say who is hosting.
+// client did not say who is hosting, or said it is another address of ours:
+// the invitation leaves from the calendar's own address, and answers go there.
 //
 // Proton refuses such an event outright — "Shared event has attendees but does
 // not have an organizer" — and a client that omits it would otherwise get an
@@ -766,7 +783,7 @@ func ensureOrganizer(event *ical.Event, email string) {
 		return
 	}
 
-	if p := event.Props.Get("ORGANIZER"); p != nil && strings.TrimSpace(p.Value) != "" {
+	if p := event.Props.Get("ORGANIZER"); p != nil && canonicalAddress(p.Value) == canonicalAddress(email) {
 		return
 	}
 
