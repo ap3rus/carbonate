@@ -360,6 +360,8 @@ func Events(ctx context.Context, conn *proton.Conn, calendarID string) ([]Event,
 		return nil, nil, err
 	}
 
+	applyDefaults(ctx, conn, calendarID, raw)
+
 	events, unreadable := decodeAll(raw, keys.CalKR, keys.AddrKR)
 
 	return events, unreadable, nil

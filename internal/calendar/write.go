@@ -63,7 +63,8 @@ type eventData struct {
 
 	// Notifications is always sent, never omitted: on an update, leaving it
 	// out would keep whatever reminders were there before, so removing the
-	// last alarm would silently fail.
+	// last alarm would silently fail. An empty list is no reminders, and nil,
+	// sent as null, is the calendar's defaults.
 	Notifications []notification `json:"Notifications"`
 	Permissions   int            `json:",omitempty"`
 	IsOrganizer   int            `json:",omitempty"`
@@ -188,6 +189,15 @@ func putOne(ctx context.Context, conn *proton.Conn, calendarID string, event *ic
 	data, err := buildEvent(ctx, event, keys, existing, conn.PublicKeyRing)
 	if err != nil {
 		return "", false, err
+	}
+
+	// An event on the calendar's default reminders stays on them unless the
+	// client changed what it was served, or that cannot be told.
+	if existing != nil && existing.Notifications == nil {
+		d, err := fetchDefaults(ctx, conn, calendarID)
+		if err != nil || followsDefaults(data.Notifications, d.of(existing)) {
+			data.Notifications = nil
+		}
 	}
 
 	var entry any
