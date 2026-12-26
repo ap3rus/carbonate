@@ -192,3 +192,14 @@ func TestStoreFailureIsReported(t *testing.T) {
 		t.Error("a failing store produced an empty address book instead of an error")
 	}
 }
+
+func TestContactsAreServedAsVersion3(t *testing.T) {
+	object, err := New(newFakeContacts()).GetAddressObject(context.Background(), objectPath("person@example.com"), nil)
+	if err != nil {
+		t.Fatalf("GetAddressObject: %v", err)
+	}
+
+	if got := object.Card.Value(vcard.FieldVersion); got != "3.0" {
+		t.Errorf("version = %q, want 3.0", got)
+	}
+}
