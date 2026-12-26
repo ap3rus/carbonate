@@ -81,6 +81,11 @@ type Backend struct {
 	addresses  func(ctx context.Context) ([]string, error)
 	known      []string
 	scheduling sync.Mutex
+
+	// reminders names the calendar served as a list of reminders, and lists
+	// holds the path segments it was found at. See reminders.go.
+	reminders string
+	lists     map[string]bool
 }
 
 // New returns a backend reading and writing through store.
@@ -98,6 +103,7 @@ func New(store Store, out io.Writer) *Backend {
 		names:  make(map[string]string),
 		colors: make(map[string]string),
 		uids:   make(map[string]map[string]string),
+		lists:  make(map[string]bool),
 		out:    out,
 		said:   make(map[string]bool),
 		paths:  &paths{byID: make(map[string]string)},
@@ -260,10 +266,15 @@ func (b *Backend) ListCalendars(ctx context.Context) ([]caldav.Calendar, error) 
 			name = "Proton Calendar"
 		}
 
+		holds := "VEVENT"
+		if b.lists[t] = b.namesReminders(name); b.lists[t] {
+			holds = "VTODO"
+		}
+
 		out = append(out, caldav.Calendar{
 			Path:                  homeSetPath + t + "/",
 			Name:                  name,
-			SupportedComponentSet: []string{"VEVENT"},
+			SupportedComponentSet: []string{holds},
 		})
 	}
 	b.mu.Unlock()
@@ -576,7 +587,7 @@ func (b *Backend) ListCalendarObjects(ctx context.Context, p string, req *caldav
 	out := make([]caldav.CalendarObject, 0, len(order))
 
 	for _, uid := range order {
-		obj, err := group(segment, groups[uid])
+		obj, err := b.object(segment, groups[uid])
 		if err != nil {
 			// The same trade the decrypting makes one layer down: a listing
 			// that fails is a calendar the client shows as empty, so one
@@ -645,7 +656,7 @@ func (b *Backend) GetCalendarObject(ctx context.Context, p string, req *caldav.C
 		return nil, webdav.NewHTTPError(http.StatusNotFound, fmt.Errorf("no event with UID %s", uid))
 	}
 
-	obj, err := group(calendarSegment(p), matching)
+	obj, err := b.object(calendarSegment(p), matching)
 	if err != nil {
 		return nil, err
 	}
@@ -681,6 +692,10 @@ func (b *Backend) QueryCalendarObjects(ctx context.Context, p string, query *cal
 	// nothing — the same ending as the other two, reached a third way.
 	out := make([]caldav.CalendarObject, 0, len(objects))
 
+	if b.isList(calendarSegment(p)) {
+		query.CompFilter = withoutRange(query.CompFilter)
+	}
+
 	for i := range objects {
 		matched, err := caldav.Match(query.CompFilter, &objects[i])
 		if err != nil {
@@ -701,6 +716,12 @@ func (b *Backend) PutCalendarObject(ctx context.Context, p string, cal *ical.Cal
 	id, err := b.calendarID(ctx, p)
 	if err != nil {
 		return nil, err
+	}
+
+	if b.isList(calendarSegment(p)) {
+		if cal, err = calendar.FromReminders(cal); err != nil {
+			return nil, webdav.NewHTTPError(http.StatusForbidden, err)
+		}
 	}
 
 	var buf strings.Builder

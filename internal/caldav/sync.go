@@ -103,7 +103,7 @@ func (b *Backend) sync(ctx context.Context, p, token string, wantData bool) (syn
 
 			reported[e.UID] = true
 
-			result.Changed = append(result.Changed, member(segment, groups[e.UID], wantData))
+			result.Changed = append(result.Changed, b.member(segment, groups[e.UID], wantData))
 
 			continue
 		}
@@ -146,17 +146,21 @@ func (b *Backend) fullSync(ctx context.Context, p, calendarID string, wantData b
 	order, groups := byUID(events)
 
 	for _, uid := range order {
-		result.Changed = append(result.Changed, member(segment, groups[uid], wantData))
+		result.Changed = append(result.Changed, b.member(segment, groups[uid], wantData))
 	}
 
 	return result, nil
 }
 
-func member(segment string, events []calendar.Event, wantData bool) changedMember {
+func (b *Backend) member(segment string, events []calendar.Event, wantData bool) changedMember {
 	m := changedMember{Path: objectPath(segment, events[0].UID), ETag: etag(events)}
 
 	if wantData {
 		m.ICS = calendar.Merge(events)
+
+		if b.isList(segment) {
+			m.ICS = b.reminderICS(segment, events)
+		}
 	}
 
 	return m

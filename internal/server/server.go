@@ -112,6 +112,8 @@ func Serve(ctx context.Context, conn *proton.Conn, opts Options) error {
 			calendars.Schedule(func(ctx context.Context) ([]string, error) { return calendar.Addresses(ctx, conn) })
 		}
 
+		calendars.Reminders(os.Getenv("CARBONATE_REMINDERS"))
+
 		addressBook := carddav.New(carddav.NewStore(conn, activity))
 
 		go calendars.Watch(ctx, opts.Watch, activity, opts.CalendarsOn)
