@@ -68,6 +68,9 @@ type rawEvent struct {
 
 	Notifications []notification
 
+	// IsOrganizer is zero for an invitation from someone else.
+	IsOrganizer int
+
 	// RecurrenceID marks an event as an exception to the series sharing its
 	// UID. go-proton-api does not decode it, and without it every occurrence
 	// of a series looks like the same event.
@@ -361,6 +364,8 @@ func Events(ctx context.Context, conn *proton.Conn, calendarID string) ([]Event,
 		return nil, nil, err
 	}
 
+	applyDefaults(ctx, conn, calendarID, raw)
+
 	events, unreadable := decodeAll(raw, keys.CalKR, keys.AddrKR)
 
 	return events, unreadable, nil
@@ -398,6 +403,8 @@ func Reread(ctx context.Context, conn *proton.Conn, calendarID string, uids, ids
 
 		raw = append(raw, res.Event)
 	}
+
+	applyDefaults(ctx, conn, calendarID, raw)
 
 	events, unreadable := decodeAll(raw, keys.CalKR, keys.AddrKR)
 
