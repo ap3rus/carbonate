@@ -460,9 +460,9 @@ follows is read from [protoxide](https://github.com/mathewcsims/protoxide)
 code, but the table itself is protoxide's work.
 
 **Verified:** create, update and delete all round-trip against a live account
-and show up correctly in the Proton web app. On update, a client sending
-`SEQUENCE:0` had it rewritten to `SEQUENCE:1`; without that the edit would have
-been discarded in silence.
+and show up correctly in the Proton web app. On update to another time, a
+client sending `SEQUENCE:0` had it rewritten to `SEQUENCE:1`; without that
+Proton refuses the edit.
 
 Key packets are **reused on update**, not regenerated: re-keying an event on
 every edit would churn the copy each attendee holds. A new key packet is only
@@ -705,14 +705,17 @@ does not decrypt the events it removes, so it does not know who to tell.
 
 ### Three ways Proton rejects a write
 
-Each of these is a comment in protoxide's source, meaning someone lost an
-afternoon to it:
+Most of these are comments in protoxide's source, meaning someone lost an
+afternoon to them:
 
-1. **`SEQUENCE` must strictly increase** on an update, or Proton *silently*
-   drops the edit. Clients do not reliably bump it, so the bridge has to force
-   `old + 1`. The stored value is readable without the calendar key, since
-   Proton keeps `SEQUENCE` in the signed — and therefore cleartext — shared
-   card.
+1. **`SEQUENCE` must increase when the start, the end or the rule changes**, or
+   Proton refuses the edit with code **2000**. Clients do not reliably bump it,
+   so the bridge has to force `old + 1`. It must *not* increase for anything
+   else: a guest's answer names the `SEQUENCE` they were sent, and Proton
+   ignores one that is older than the event's. An exception may not have a
+   lower one than its series either, with code **2001**. The stored value is
+   readable without the calendar key, since Proton keeps `SEQUENCE` in the
+   signed — and therefore cleartext — shared card.
 2. **`SEQUENCE` must be emitted bare** — `SEQUENCE:0`. Encoding it as
    `SEQUENCE;VALUE=TEXT:0`, which go-ical's `SetText` does, earns a 500.
 3. **Sign with the member's own address key.** Defaulting to the first key in

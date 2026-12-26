@@ -7,6 +7,7 @@ import (
 	"net/mail"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/ProtonMail/gluon/rfc822"
 	api "github.com/ProtonMail/go-proton-api"
@@ -211,6 +212,10 @@ func itip(event *ical.Event, method, organiser string) (string, error) {
 	if p := out.Props.Get("ORGANIZER"); p == nil || strings.TrimSpace(p.Value) == "" {
 		out.Props.Set(&ical.Prop{Name: "ORGANIZER", Value: "mailto:" + organiser})
 	}
+
+	// Which of two messages is the newer is told by SEQUENCE and then by this,
+	// and not every change raises the first.
+	out.Props.Set(&ical.Prop{Name: "DTSTAMP", Value: time.Now().UTC().Format("20060102T150405Z")})
 
 	// A cancellation that does not say the event is off leaves the guest
 	// looking at an invitation they have already been told to ignore.
