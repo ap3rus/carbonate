@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -87,6 +88,9 @@ const (
 	labelsIgnore  = 0
 	labelsInclude = 1
 )
+
+// codeOK is Proton's success code for one contact in a batch.
+const codeOK = 1000
 
 // labelsFor reports whether Proton should act on the contact's categories.
 func labelsFor(card vcard.Card) int {
@@ -219,7 +223,10 @@ func uidOf(card vcard.Card, raw api.Contact) string {
 // Put creates a contact, or replaces the one with the same UID. It reports
 // whether the contact was created.
 func Put(ctx context.Context, conn *proton.Conn, card vcard.Card) (id string, created bool, err error) {
-	kr := conn.ContactWriteKeyRing()
+	kr, err := conn.ContactWriteKeyRing()
+	if err != nil {
+		return "", false, err
+	}
 
 	uid := card.Value(vcard.FieldUID)
 	if uid == "" {
@@ -257,6 +264,12 @@ func Put(ctx context.Context, conn *proton.Conn, card vcard.Card) (id string, cr
 		return "", false, fmt.Errorf("expected one create response, got %d", len(res))
 	}
 
+	// The endpoint answers 200 even when the contact was refused, so the
+	// entry's own code is the real verdict.
+	if r := res[0].Response; r.Code != codeOK {
+		return "", false, fmt.Errorf("Proton refused the contact: %s (code %d)", r.Message, r.Code)
+	}
+
 	return res[0].Response.Contact.ID, true, nil
 }
 
@@ -292,6 +305,51 @@ func findByUID(ctx context.Context, conn *proton.Conn, uid string) (*Contact, er
 	}
 
 	return nil, nil
+}
+
+// ToV3 returns a copy of the card as vCard 3.0.
+//
+// Proton stores 4.0, but 3.0 is the version every CardDAV server has to
+// support (RFC 6352 §3) and the only one Contacts on macOS reads: it skips a
+// 4.0 card and shows nothing. split turns what a client writes back into 4.0.
+func ToV3(card vcard.Card) vcard.Card {
+	card = clone(card)
+	card.SetValue(vcard.FieldVersion, "3.0")
+
+	// 3.0 requires a name. An empty one leaves the client to read FN.
+	if len(card[vcard.FieldName]) == 0 {
+		card.SetValue(vcard.FieldName, ";;;;")
+	}
+
+	for name, fields := range card {
+		for _, f := range fields {
+			// 3.0 can only say "preferred", not in which order.
+			if pref := f.Params.Get(vcard.ParamPreferred); pref != "" {
+				delete(f.Params, vcard.ParamPreferred)
+
+				if pref == "1" && !f.Params.HasType("pref") {
+					f.Params.Add(vcard.ParamType, "pref")
+				}
+			}
+
+			if number, ok := strings.CutPrefix(f.Value, "tel:"); ok && name == vcard.FieldTelephone {
+				delete(f.Params, vcard.ParamValue)
+				f.Value = number
+			}
+
+			// A photo is a data URI in 4.0, and bare base64 in 3.0.
+			if kind, data, ok := strings.Cut(f.Value, ";base64,"); ok && strings.HasPrefix(kind, "data:") {
+				_, format, _ := strings.Cut(kind, "/")
+
+				delete(f.Params, vcard.ParamValue)
+				f.Params.Set("ENCODING", "b")
+				f.Params.Set(vcard.ParamType, strings.ToUpper(format))
+				f.Value = data
+			}
+		}
+	}
+
+	return card
 }
 
 // split divides a vCard into the cards Proton stores.
@@ -445,6 +503,12 @@ func clone(card vcard.Card) vcard.Card {
 
 		for _, f := range fields {
 			field := *f
+
+			field.Params = make(vcard.Params, len(f.Params))
+			for param, values := range f.Params {
+				field.Params[param] = slices.Clone(values)
+			}
+
 			copied = append(copied, &field)
 		}
 

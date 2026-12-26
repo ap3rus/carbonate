@@ -82,6 +82,10 @@ type rawEvent struct {
 // multiValued lists iCalendar properties that may legitimately appear more
 // than once in a VEVENT. Everything else is taken to be single-valued, so a
 // repeat coming from another part is a duplicate rather than extra data.
+//
+// An identical line is a duplicate even here. EXDATE is stored in both the
+// shared and the calendar card, and a client that is handed both copies saves
+// both, which doubles them on every edit.
 var multiValued = map[string]bool{
 	"ATTENDEE":       true,
 	"ATTACH":         true,
@@ -210,7 +214,11 @@ func (e Event) ICS() string {
 		}
 
 		key := name(line)
-		if !multiValued[key] && !strings.HasPrefix(key, "X-") {
+		if multiValued[key] {
+			key = line // only an identical line is a repeat
+		}
+
+		if !strings.HasPrefix(key, "X-") {
 			if seen[key] {
 				continue
 			}
@@ -252,7 +260,11 @@ func (e Event) component() []string {
 		}
 
 		key := name(line)
-		if !multiValued[key] && !strings.HasPrefix(key, "X-") {
+		if multiValued[key] {
+			key = line // only an identical line is a repeat
+		}
+
+		if !strings.HasPrefix(key, "X-") {
 			if seen[key] {
 				continue
 			}
@@ -348,6 +360,8 @@ func Events(ctx context.Context, conn *proton.Conn, calendarID string) ([]Event,
 	if err != nil {
 		return nil, nil, err
 	}
+
+	applyDefaults(ctx, conn, calendarID, raw)
 
 	events, unreadable := decodeAll(raw, keys.CalKR, keys.AddrKR)
 

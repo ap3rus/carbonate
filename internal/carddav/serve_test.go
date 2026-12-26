@@ -3,9 +3,14 @@ package carddav
 import (
 	"context"
 	"errors"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/emersion/go-vcard"
+
+	"github.com/develonrails/carbonate/internal/contacts"
 )
 
 func TestListAddressObjects(t *testing.T) {
@@ -39,6 +44,60 @@ func TestGetAddressObjectFindsByUID(t *testing.T) {
 
 	if obj.Card.Value(vcard.FieldUID) != "person@example.com" {
 		t.Errorf("got the wrong contact: %v", obj.Card)
+	}
+}
+
+// A contact edited in Proton's own apps moves the ctag, which sends the client
+// back for the contacts. Handing it the old copy then leaves it stale for good:
+// it has the new ctag, so it has no reason to ask again.
+func TestAContactChangedElsewhereIsServed(t *testing.T) {
+	fake := newFakeContacts()
+	b := New(fake)
+
+	if _, err := b.ListAddressObjects(context.Background(), bookPath, nil); err != nil {
+		t.Fatalf("ListAddressObjects: %v", err)
+	}
+
+	card := make(vcard.Card)
+	card.SetValue(vcard.FieldUID, "person@example.com")
+	card.SetValue(vcard.FieldFormattedName, "Jan de Vries")
+	fake.people = []contacts.Contact{{
+		ID:       "contact-1",
+		UID:      "person@example.com",
+		Modified: time.Unix(2000, 0),
+		Card:     card,
+	}}
+
+	objects, err := b.ListAddressObjects(context.Background(), bookPath, nil)
+	if err != nil {
+		t.Fatalf("ListAddressObjects: %v", err)
+	}
+
+	if got := objects[0].Card.Value(vcard.FieldFormattedName); got != "Jan de Vries" {
+		t.Errorf("FN = %q, want the name as it is now", got)
+	}
+}
+
+// go-webdav looks up each contact of a multiget on its own. Asking Proton each
+// time would make the first sync slower with every contact.
+func TestMultigetAsksForTheChangeTokenOnce(t *testing.T) {
+	fake := newFakeContacts()
+	href := "<href>" + objectPath("person@example.com") + "</href>"
+	body := `<a:addressbook-multiget xmlns="DAV:" xmlns:a="urn:ietf:params:xml:ns:carddav"><prop><getetag/></prop>` +
+		href + href + href + `</a:addressbook-multiget>`
+
+	req := httptest.NewRequest("REPORT", bookPath, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/xml")
+
+	rec := httptest.NewRecorder()
+	New(fake).Handler().ServeHTTP(rec, req)
+
+	if n := strings.Count(rec.Body.String(), "200 OK"); n != 3 {
+		t.Fatalf("got %d contacts, want 3\n%s", n, rec.Body)
+	}
+
+	if fake.tokenCalls != 1 {
+		t.Errorf("the change token was asked for %d times, want once", fake.tokenCalls)
 	}
 }
 
@@ -131,5 +190,16 @@ func TestStoreFailureIsReported(t *testing.T) {
 
 	if _, err := New(fake).ListAddressObjects(context.Background(), bookPath, nil); err == nil {
 		t.Error("a failing store produced an empty address book instead of an error")
+	}
+}
+
+func TestContactsAreServedAsVersion3(t *testing.T) {
+	object, err := New(newFakeContacts()).GetAddressObject(context.Background(), objectPath("person@example.com"), nil)
+	if err != nil {
+		t.Fatalf("GetAddressObject: %v", err)
+	}
+
+	if got := object.Card.Value(vcard.FieldVersion); got != "3.0" {
+		t.Errorf("version = %q, want 3.0", got)
 	}
 }
