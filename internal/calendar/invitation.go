@@ -43,12 +43,7 @@ func checkInvitation(sent *ical.Event, existing, series *rawEvent, keys *proton.
 		return nil
 	}
 
-	decoded, err := decode(*existing, keys.CalKR, keys.AddrKR)
-	if err != nil {
-		return err
-	}
-
-	stored, err := parseEvent(decoded.ICS())
+	stored, err := storedEvent(existing, keys)
 	if err != nil {
 		return err
 	}
@@ -97,19 +92,34 @@ func putReminders(ctx context.Context, conn *proton.Conn, calendarID string, eve
 // sameMeeting reports whether two versions of an event agree on everything
 // its guests can see, and on who is coming. Clients rewrite the rest freely.
 func sameMeeting(a, b *ical.Event) bool {
+	return sameTimes(a, b) && sameDetails(a, b) && maps.Equal(repliesOf(a), repliesOf(b))
+}
+
+// sameTimes reports whether two versions of an event are held at the same
+// times, which is what an answer to it was about.
+func sameTimes(a, b *ical.Event) bool {
+	return slices.Equal(timesOf(a, "DTSTART"), timesOf(b, "DTSTART")) &&
+		slices.Equal(timesOf(a, "DTEND"), timesOf(b, "DTEND")) &&
+		slices.Equal(ruleOf(a), ruleOf(b))
+}
+
+// sameDetails reports whether the rest of what guests can see is the same. An
+// occurrence that is dropped is part of it: nobody has to answer again for
+// that.
+func sameDetails(a, b *ical.Event) bool {
 	for _, name := range []string{"SUMMARY", "DESCRIPTION", "LOCATION"} {
 		if textOf(a, name) != textOf(b, name) {
 			return false
 		}
 	}
 
-	for _, name := range []string{"DTSTART", "DTEND", "RECURRENCE-ID", "EXDATE"} {
+	for _, name := range []string{"RECURRENCE-ID", "EXDATE"} {
 		if !slices.Equal(timesOf(a, name), timesOf(b, name)) {
 			return false
 		}
 	}
 
-	return slices.Equal(ruleOf(a), ruleOf(b)) && maps.Equal(repliesOf(a), repliesOf(b))
+	return true
 }
 
 // unescaped undoes the escaping of text. go-ical's own Text stops at a comma

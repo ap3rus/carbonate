@@ -18,9 +18,13 @@ import (
 
 // iTIP methods, as RFC 5546 names them. carbonate sends only these two: an
 // invitation, and word that it is off.
+//
+// Word that a meeting changed is a request as well, and is named apart only
+// until it is sent, for its wording.
 const (
 	methodRequest = "REQUEST"
 	methodCancel  = "CANCEL"
+	methodUpdate  = "UPDATE"
 )
 
 // calendarMIMEType is what marks the attachment as scheduling rather than an
@@ -83,6 +87,12 @@ func tellGuests(ctx context.Context, conn *proton.Conn, keys *proton.CalendarKey
 		return nil
 	}
 
+	title, text := subject(event, method), invitationText(event, method)
+
+	if method == methodUpdate {
+		method = methodRequest
+	}
+
 	body, err := itip(event, method, keys.Email, zones...)
 	if err != nil {
 		return err
@@ -90,10 +100,10 @@ func tellGuests(ctx context.Context, conn *proton.Conn, keys *proton.CalendarKey
 
 	draft, err := conn.Client.CreateDraft(ctx, keys.AddrKR, api.CreateDraftReq{
 		Message: api.DraftTemplate{
-			Subject:  subject(event, method),
+			Subject:  title,
 			Sender:   &mail.Address{Address: keys.Email},
 			ToList:   recipients(addresses),
-			Body:     invitationText(event, method),
+			Body:     text,
 			MIMEType: rfc822.TextPlain,
 		},
 	})
@@ -125,7 +135,7 @@ func tellGuests(ctx context.Context, conn *proton.Conn, keys *proton.CalendarKey
 		return fmt.Errorf("decrypting the attachment session key: %w", err)
 	}
 
-	req, err := packages(ctx, conn, keys, invitationText(event, method), addresses, map[string]*crypto.SessionKey{attachment.ID: attachmentKey})
+	req, err := packages(ctx, conn, keys, text, addresses, map[string]*crypto.SessionKey{attachment.ID: attachmentKey})
 	if err != nil {
 		return err
 	}
@@ -281,21 +291,27 @@ func summaryOf(event *ical.Event) string {
 }
 
 func subject(event *ical.Event, method string) string {
-	if method == methodCancel {
+	switch method {
+	case methodCancel:
 		return "Cancelled: " + summaryOf(event)
+	case methodUpdate:
+		return "Updated invitation: " + summaryOf(event)
+	default:
+		return "Invitation: " + summaryOf(event)
 	}
-
-	return "Invitation: " + summaryOf(event)
 }
 
 // invitationText is what a mail client shows when it does not understand the
 // attachment. Clients that do understand it ignore this entirely.
 func invitationText(event *ical.Event, method string) string {
-	if method == methodCancel {
+	switch method {
+	case methodCancel:
 		return summaryOf(event) + " has been cancelled."
+	case methodUpdate:
+		return summaryOf(event) + " has changed."
+	default:
+		return "You have been invited to " + summaryOf(event) + "."
 	}
-
-	return "You have been invited to " + summaryOf(event) + "."
 }
 
 // newGuests names the attendees this write invites who were not invited
@@ -333,7 +349,12 @@ func newGuests(event *ical.Event, existing *rawEvent, self string) []string {
 	for i := range fields {
 		address := normaliseAddress(fields[i].Value)
 
-		if invited[attendeeToken(uid, fields[i].Value)] || address == normaliseAddress(self) || seen[address] {
+		token := fields[i].Params.Get("X-PM-TOKEN")
+		if token == "" {
+			token = attendeeToken(uid, fields[i].Value)
+		}
+
+		if invited[token] || address == normaliseAddress(self) || seen[address] {
 			continue
 		}
 
