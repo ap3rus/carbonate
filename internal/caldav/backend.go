@@ -82,10 +82,9 @@ type Backend struct {
 	known      []string
 	scheduling sync.Mutex
 
-	// reminders names the calendar served as a list of reminders, and lists
-	// holds the path segments it was found at. See reminders.go.
-	reminders string
-	lists     map[string]bool
+	// lists are those of reminders, if a calendar is set aside for them. See
+	// lists.go.
+	lists *lists
 }
 
 // New returns a backend reading and writing through store.
@@ -103,7 +102,7 @@ func New(store Store, out io.Writer) *Backend {
 		names:  make(map[string]string),
 		colors: make(map[string]string),
 		uids:   make(map[string]map[string]string),
-		lists:  make(map[string]bool),
+		lists:  &lists{},
 		out:    out,
 		said:   make(map[string]bool),
 		paths:  &paths{byID: make(map[string]string)},
@@ -156,6 +155,16 @@ func (b *Backend) Handler() http.Handler {
 
 		case "PROPPATCH":
 			if b.servePropPatch(w, r) {
+				return
+			}
+
+		case http.MethodDelete:
+			if b.serveDeleteList(w, r) {
+				return
+			}
+
+		case "MOVE":
+			if b.serveMove(w, r) {
 				return
 			}
 		}
@@ -248,6 +257,8 @@ func (b *Backend) ListCalendars(ctx context.Context) ([]caldav.Calendar, error) 
 	out := make([]caldav.Calendar, 0, len(calendars))
 	ids := make(map[string]bool, len(calendars))
 
+	reminders := b.lists.storage(calendars)
+
 	b.mu.Lock()
 	for _, c := range calendars {
 		ids[c.ID] = true
@@ -258,6 +269,20 @@ func (b *Backend) ListCalendars(ctx context.Context) ([]caldav.Calendar, error) 
 			t = token(c.ID)
 		}
 
+		if c.ID == reminders {
+			for _, one := range b.lists.in(c, t) {
+				b.tokens[one.Segment], b.colors[one.Segment] = c.ID, one.Color
+
+				out = append(out, caldav.Calendar{
+					Path:                  homeSetPath + one.Segment + "/",
+					Name:                  one.Name,
+					SupportedComponentSet: []string{"VTODO"},
+				})
+			}
+
+			continue
+		}
+
 		b.tokens[t] = c.ID
 		b.colors[t] = c.Color
 
@@ -266,15 +291,10 @@ func (b *Backend) ListCalendars(ctx context.Context) ([]caldav.Calendar, error) 
 			name = "Proton Calendar"
 		}
 
-		holds := "VEVENT"
-		if b.lists[t] = b.namesReminders(name); b.lists[t] {
-			holds = "VTODO"
-		}
-
 		out = append(out, caldav.Calendar{
 			Path:                  homeSetPath + t + "/",
 			Name:                  name,
-			SupportedComponentSet: []string{holds},
+			SupportedComponentSet: []string{"VEVENT"},
 		})
 	}
 	b.mu.Unlock()
@@ -582,7 +602,7 @@ func (b *Backend) ListCalendarObjects(ctx context.Context, p string, req *caldav
 	b.remember(id, events)
 
 	segment := calendarSegment(p)
-	order, groups := byUID(events)
+	order, groups := byUID(b.only(segment, events))
 
 	out := make([]caldav.CalendarObject, 0, len(order))
 
@@ -629,6 +649,13 @@ func (b *Backend) cannotServe(calendarID, uid string, err error) {
 }
 
 func (b *Backend) GetCalendarObject(ctx context.Context, p string, req *caldav.CalendarCompRequest) (*caldav.CalendarObject, error) {
+	return b.get(ctx, p, false)
+}
+
+// get reads the event at a path. One that was just saved is read back even if
+// its title put it in another list: it was stored, and the next sync tells the
+// client where it went.
+func (b *Backend) get(ctx context.Context, p string, saved bool) (*caldav.CalendarObject, error) {
 	uid, err := b.objectUID(p)
 	if err != nil {
 		return nil, err
@@ -652,7 +679,7 @@ func (b *Backend) GetCalendarObject(ctx context.Context, p string, req *caldav.C
 		}
 	}
 
-	if len(matching) == 0 {
+	if len(matching) == 0 || !saved && !b.belongs(calendarSegment(p), matching) {
 		return nil, webdav.NewHTTPError(http.StatusNotFound, fmt.Errorf("no event with UID %s", uid))
 	}
 
@@ -718,8 +745,11 @@ func (b *Backend) PutCalendarObject(ctx context.Context, p string, cal *ical.Cal
 		return nil, err
 	}
 
-	if b.isList(calendarSegment(p)) {
-		if cal, err = calendar.FromReminders(cal); err != nil {
+	if one, ok := b.lists.at(calendarSegment(p)); ok {
+		b.lists.writes.Lock()
+		defer b.lists.writes.Unlock()
+
+		if cal, err = calendar.FromReminders(cal, one.Tag); err != nil {
 			return nil, webdav.NewHTTPError(http.StatusForbidden, err)
 		}
 	}
@@ -764,7 +794,7 @@ func (b *Backend) PutCalendarObject(ctx context.Context, p string, cal *ical.Cal
 		b.cache.Invalidate(id)
 	}
 
-	return b.GetCalendarObject(ctx, p, nil)
+	return b.get(ctx, p, true)
 }
 
 func (b *Backend) DeleteCalendarObject(ctx context.Context, p string) error {
@@ -778,6 +808,36 @@ func (b *Backend) DeleteCalendarObject(ctx context.Context, p string) error {
 		return err
 	}
 
+	if b.isList(calendarSegment(p)) {
+		b.lists.writes.Lock()
+		defer b.lists.writes.Unlock()
+
+		events, err := b.events(ctx, id)
+		if err != nil {
+			return err
+		}
+
+		// A client moves a reminder by saving it in the other list and then
+		// deleting it from this one. By then it is not in this one any more,
+		// and deleting it would lose it.
+		_, groups := byUID(events)
+		if moved := groups[uid]; len(moved) > 0 && !b.belongs(calendarSegment(p), moved) {
+			return nil
+		}
+	}
+
+	if err := b.delete(ctx, id, uid); err != nil {
+		return err
+	}
+
+	b.mu.Lock()
+	delete(b.names, path.Clean(p))
+	b.mu.Unlock()
+
+	return nil
+}
+
+func (b *Backend) delete(ctx context.Context, id, uid string) error {
 	// Proton will report the deletion by event id, once the event is gone.
 	have, _ := b.cache.Peek(id)
 	b.remember(id, have)
@@ -786,10 +846,6 @@ func (b *Backend) DeleteCalendarObject(ctx context.Context, p string) error {
 	if err != nil {
 		return err
 	}
-
-	b.mu.Lock()
-	delete(b.names, path.Clean(p))
-	b.mu.Unlock()
 
 	b.cache.Update(id, "", func(events []calendar.Event) []calendar.Event {
 		return slices.DeleteFunc(slices.Clone(events), func(e calendar.Event) bool { return e.UID == uid })

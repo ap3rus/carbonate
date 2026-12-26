@@ -103,6 +103,13 @@ func (b *Backend) sync(ctx context.Context, p, token string, wantData bool) (syn
 
 			reported[e.UID] = true
 
+			// In another list, perhaps since it was last asked about.
+			if !b.belongs(segment, groups[e.UID]) {
+				result.Removed = append(result.Removed, objectPath(segment, e.UID))
+
+				continue
+			}
+
 			result.Changed = append(result.Changed, b.member(segment, groups[e.UID], wantData))
 
 			continue
@@ -143,7 +150,7 @@ func (b *Backend) fullSync(ctx context.Context, p, calendarID string, wantData b
 	segment := calendarSegment(p)
 	result := syncResult{Token: token, Resync: true}
 
-	order, groups := byUID(events)
+	order, groups := byUID(b.only(segment, events))
 
 	for _, uid := range order {
 		result.Changed = append(result.Changed, b.member(segment, groups[uid], wantData))

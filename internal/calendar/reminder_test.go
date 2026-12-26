@@ -91,7 +91,7 @@ func TestReminderIsKeptAsAnEvent(t *testing.T) {
 	} {
 		sent := object(t, "VTODO", strings.Split(strings.Join(test.todo, "\n"), "\n")...)
 
-		stored, err := FromReminders(sent)
+		stored, err := FromReminders(sent, "")
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -114,7 +114,7 @@ func TestReminderIsKeptAsAnEvent(t *testing.T) {
 			return out
 		}
 
-		if got, want := lines(ToReminders(stored)), lines(sent); !slices.Equal(got, want) {
+		if got, want := lines(ToReminders(stored, nil)), lines(sent); !slices.Equal(got, want) {
 			t.Errorf("%s: served\n%s\nwant\n%s", name, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
@@ -154,7 +154,7 @@ func TestReminderWrittenInProton(t *testing.T) {
 			[]string{"URL"},
 		},
 	} {
-		got := rendered(t, ToReminders(object(t, "VEVENT", test.event...)))
+		got := rendered(t, ToReminders(object(t, "VEVENT", test.event...), nil))
 
 		for _, want := range test.want {
 			if !strings.Contains(got, want+"\n") {
@@ -171,17 +171,48 @@ func TestReminderWrittenInProton(t *testing.T) {
 }
 
 func TestOnlyRemindersAreTaken(t *testing.T) {
-	if _, err := FromReminders(object(t, "VEVENT", "SUMMARY:Lunch", "DTSTART:20261230T130000Z")); !errors.Is(err, ErrNoReminder) {
+	if _, err := FromReminders(object(t, "VEVENT", "SUMMARY:Lunch", "DTSTART:20261230T130000Z"), ""); !errors.Is(err, ErrNoReminder) {
 		t.Errorf("an event among the reminders: %v", err)
 	}
 
 	// Whoever is on a shared list must not be mailed about it.
-	shared, err := FromReminders(object(t, "VTODO", "SUMMARY:Milk", "ORGANIZER:mailto:me@example.com", "ATTENDEE:mailto:guest@example.com"))
+	shared, err := FromReminders(object(t, "VTODO", "SUMMARY:Milk", "ORGANIZER:mailto:me@example.com", "ATTENDEE:mailto:guest@example.com"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	if got := rendered(t, shared); strings.Contains(got, "guest@example.com") {
 		t.Errorf("the event has guests:\n%s", got)
+	}
+}
+
+// Only the name of a list is one. Everything else in brackets is what someone
+// called the reminder.
+func TestListIsTakenFromTheTitle(t *testing.T) {
+	known := func(tag string) bool { return strings.EqualFold(tag, "Groceries") }
+
+	for title, want := range map[string]titled{
+		"[ ] [!!] [Groceries] Milk": {priority: 5, list: "Groceries", title: "Milk"},
+		"[groceries][x] Milk":       {done: true, list: "groceries", title: "Milk"},
+		"[ ] [draft] Letter":        {title: "[draft] Letter"},
+		"[ ] [Groceries] [draft] M": {list: "Groceries", title: "[draft] M"},
+		"[ ] [Groceries] [x] [!] M": {list: "Groceries", priority: 0, title: "[x] [!] M"},
+		"Milk [Groceries]":          {title: "Milk [Groceries]"},
+	} {
+		if got := readTitle(title, known); got != want {
+			t.Errorf("%s: %+v, want %+v", title, got, want)
+		}
+	}
+
+	if got := writeTitle(titled{done: true, priority: 9, list: "Groceries", title: "Milk"}); got != "[x] [!] [Groceries] Milk" {
+		t.Errorf("written as %s", got)
+	}
+
+	series := []Event{
+		{RecurrenceID: 5, Properties: []string{"SUMMARY:[ ] Changed"}},
+		{Properties: []string{"SUMMARY:[ ] [Groceries] Milk"}},
+	}
+	if got := ReminderList(series, known); got != "Groceries" {
+		t.Errorf("the series is in %q", got)
 	}
 }

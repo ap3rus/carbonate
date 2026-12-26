@@ -26,6 +26,9 @@ type fakeStore struct {
 	put    []string
 	delete []string
 
+	// keeps makes it store all of an event, and replace one it has.
+	keeps bool
+
 	// changes is what the fake reports as having moved since a cursor, keyed
 	// by that cursor; resyncFrom lists cursors it refuses to answer for.
 	changes    map[string][]string
@@ -116,12 +119,25 @@ func (f *fakeStore) Put(_ context.Context, calendarID, ics string) (string, bool
 		return "", false, errors.New("no UID")
 	}
 
-	f.events[calendarID] = append(f.events[calendarID], calendar.Event{
-		ID:         "new",
-		UID:        uid,
-		Modified:   time.Unix(2000, 0),
-		Properties: []string{"UID:" + uid},
-	})
+	saved := calendar.Event{ID: "new", UID: uid, Modified: time.Unix(2000, 0), Properties: []string{"UID:" + uid}}
+
+	if f.keeps {
+		_, body, _ := strings.Cut(ics, "BEGIN:VEVENT\r\n")
+		body, _, _ = strings.Cut(body, "END:VEVENT")
+
+		saved.ID = "id-" + uid
+		saved.Properties = strings.Split(strings.TrimSpace(body), "\r\n")
+
+		for i, e := range f.events[calendarID] {
+			if e.UID == uid {
+				f.events[calendarID][i] = saved
+
+				return uid, false, nil
+			}
+		}
+	}
+
+	f.events[calendarID] = append(f.events[calendarID], saved)
 
 	return uid, true, nil
 }

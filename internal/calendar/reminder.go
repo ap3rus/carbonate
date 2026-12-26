@@ -18,7 +18,7 @@ import (
 // Proton has no tasks, so one calendar can be set aside for them. A client is
 // served its events as to-dos, and what it saves becomes an event again:
 //
-//	[ ] [!!] Buy milk            the title: open or [x] done, and a priority
+//	[ ] [!!] [Shop] Buy milk     the title: open or [x] done, a priority, a list
 //
 //	Oat, not cow                 the description: the notes
 //
@@ -49,7 +49,10 @@ var notEvent = []string{"SUMMARY", "DESCRIPTION", "DTSTART", "DTEND", "DURATION"
 // ToReminders turns a calendar object holding an event into one holding a
 // to-do. Of a series only the series itself is kept: clients have no notion of
 // a to-do of which one occurrence differs.
-func ToReminders(cal *ical.Calendar) *ical.Calendar {
+//
+// known tells whether something in brackets before the title names a list,
+// which then is not part of the title.
+func ToReminders(cal *ical.Calendar, known func(string) bool) *ical.Calendar {
 	out := ical.NewCalendar()
 	out.Props = cal.Props
 
@@ -65,14 +68,15 @@ func ToReminders(cal *ical.Calendar) *ical.Calendar {
 	}
 
 	if kept != nil {
-		out.Children = append(out.Children, toTodo(&ical.Event{Component: kept}))
+		out.Children = append(out.Children, toTodo(&ical.Event{Component: kept}, known))
 	}
 
 	return out
 }
 
-// FromReminders turns a calendar object holding to-dos into one holding events.
-func FromReminders(cal *ical.Calendar) (*ical.Calendar, error) {
+// FromReminders turns a calendar object holding to-dos into one holding events,
+// in the list of the given name. The main list has none.
+func FromReminders(cal *ical.Calendar, list string) (*ical.Calendar, error) {
 	out := ical.NewCalendar()
 	out.Props = cal.Props
 
@@ -85,7 +89,7 @@ func FromReminders(cal *ical.Calendar) (*ical.Calendar, error) {
 		case ical.CompToDo:
 			found = true
 
-			event, err := fromTodo(child)
+			event, err := fromTodo(child, list)
 			if err != nil {
 				return nil, err
 			}
@@ -103,21 +107,41 @@ func FromReminders(cal *ical.Calendar) (*ical.Calendar, error) {
 	return out, nil
 }
 
-func toTodo(event *ical.Event) *ical.Component {
+// ReminderList returns the name of the list that events sharing a UID are in,
+// which is empty for the main one.
+func ReminderList(events []Event, known func(string) bool) string {
+	title := ""
+
+	for _, e := range events {
+		if title != "" && e.RecurrenceID != 0 {
+			continue
+		}
+
+		for _, line := range e.Properties {
+			if name(line) == "SUMMARY" {
+				_, title, _ = strings.Cut(line, ":")
+			}
+		}
+	}
+
+	return readTitle(strings.TrimSpace(unescaped.Replace(title)), known).list
+}
+
+func toTodo(event *ical.Event, known func(string) bool) *ical.Component {
 	todo := ical.NewComponent(ical.CompToDo)
 	todo.Props = without(event.Props, notTodo)
 
-	done, priority, title := readTitle(textOf(event, "SUMMARY"))
+	head := readTitle(textOf(event, "SUMMARY"), known)
 	notes, extra := readNotes(textOf(event, "DESCRIPTION"))
 
-	todo.Props.SetText("SUMMARY", title)
+	todo.Props.SetText("SUMMARY", head.title)
 
 	if notes != "" {
 		todo.Props.SetText("DESCRIPTION", notes)
 	}
 
-	if priority > 0 {
-		todo.Props.Set(&ical.Prop{Name: "PRIORITY", Value: strconv.Itoa(priority)})
+	if head.priority > 0 {
+		todo.Props.Set(&ical.Prop{Name: "PRIORITY", Value: strconv.Itoa(head.priority)})
 	}
 
 	if extra.link != "" {
@@ -126,7 +150,7 @@ func toTodo(event *ical.Event) *ical.Component {
 
 	todo.Props.Set(&ical.Prop{Name: "STATUS", Value: "NEEDS-ACTION"})
 
-	if done {
+	if head.done {
 		when := extra.done
 		for _, name := range []string{"LAST-MODIFIED", "DTSTAMP"} {
 			if prop := event.Props.Get(name); prop != nil && when.IsZero() {
@@ -175,7 +199,7 @@ func toTodo(event *ical.Event) *ical.Component {
 	return todo
 }
 
-func fromTodo(todo *ical.Component) (*ical.Component, error) {
+func fromTodo(todo *ical.Component, list string) (*ical.Component, error) {
 	event := ical.NewEvent()
 	event.Props = without(todo.Props, notEvent)
 
@@ -213,13 +237,14 @@ func fromTodo(todo *ical.Component) (*ical.Component, error) {
 	// Reminders do not make anyone busy.
 	event.Props.Set(&ical.Prop{Name: "TRANSP", Value: "TRANSPARENT"})
 
-	done := false
+	head := titled{list: list, title: textOf(source, "SUMMARY")}
+
 	if prop := todo.Props.Get("STATUS"); prop != nil {
-		done = strings.EqualFold(strings.TrimSpace(prop.Value), "COMPLETED")
+		head.done = strings.EqualFold(strings.TrimSpace(prop.Value), "COMPLETED")
 	}
 
 	if prop := todo.Props.Get("COMPLETED"); prop != nil {
-		done = true
+		head.done = true
 		extra.done, _ = absoluteTime(prop)
 	}
 
@@ -227,14 +252,13 @@ func fromTodo(todo *ical.Component) (*ical.Component, error) {
 		extra.link = strings.TrimSpace(prop.Value)
 	}
 
-	priority := 0
 	if prop := todo.Props.Get("PRIORITY"); prop != nil {
-		priority, _ = strconv.Atoi(strings.TrimSpace(prop.Value))
+		head.priority, _ = strconv.Atoi(strings.TrimSpace(prop.Value))
 	}
 
 	extra.alarms(todo, start)
 
-	event.Props.SetText("SUMMARY", writeTitle(done, priority, textOf(source, "SUMMARY")))
+	event.Props.SetText("SUMMARY", writeTitle(head))
 
 	if text := writeNotes(textOf(source, "DESCRIPTION"), extra); text != "" {
 		event.Props.SetText("DESCRIPTION", text)
@@ -278,54 +302,63 @@ func without(props ical.Props, names []string) ical.Props {
 	return out
 }
 
-// tag is what may stand in brackets before a title.
-var tag = regexp.MustCompile(`^\[( ?|[xX]|!{1,3})\]\s*`)
+// titled is a title with what stands in brackets before it.
+type titled struct {
+	done     bool
+	priority int
+	list     string
+	title    string
+}
 
-// readTitle takes the tags off a title. Each kind counts once, so that a title
-// which itself begins with brackets keeps them.
-func readTitle(text string) (done bool, priority int, title string) {
+var tag = regexp.MustCompile(`^\[([^\[\]]*)\]\s*`)
+
+// readTitle takes the tags off a title. Each kind counts once, and anything
+// else in brackets begins the title.
+func readTitle(text string, known func(string) bool) titled {
+	out := titled{title: text}
 	box := false
 
 	for {
-		match := tag.FindStringSubmatch(text)
+		match := tag.FindStringSubmatch(out.title)
 		if match == nil {
-			return done, priority, text
+			return out
 		}
 
-		if marks := strings.Count(match[1], "!"); marks > 0 {
-			if priority > 0 {
-				return done, priority, text
-			}
-
-			priority = []int{9, 5, 1}[marks-1]
-		} else {
-			if box {
-				return done, priority, text
-			}
-
-			box, done = true, strings.EqualFold(match[1], "x")
+		switch inside := strings.TrimSpace(match[1]); {
+		case !box && (inside == "" || strings.EqualFold(inside, "x")):
+			box, out.done = true, inside != ""
+		case out.priority == 0 && (inside == "!" || inside == "!!" || inside == "!!!"):
+			out.priority = []int{9, 5, 1}[len(inside)-1]
+		case out.list == "" && known != nil && known(inside):
+			out.list = inside
+		default:
+			return out
 		}
 
-		text = text[len(match[0]):]
+		out.title = out.title[len(match[0]):]
 	}
 }
 
-func writeTitle(done bool, priority int, title string) string {
-	box := "[ ]"
-	if done {
-		box = "[x]"
+func writeTitle(t titled) string {
+	out := "[ ]"
+	if t.done {
+		out = "[x]"
 	}
 
 	switch {
-	case priority >= 6:
-		box += " [!]"
-	case priority == 5:
-		box += " [!!]"
-	case priority >= 1:
-		box += " [!!!]"
+	case t.priority >= 6:
+		out += " [!]"
+	case t.priority == 5:
+		out += " [!!]"
+	case t.priority >= 1:
+		out += " [!!!]"
 	}
 
-	return strings.TrimSpace(box + " " + title)
+	if t.list != "" {
+		out += " [" + t.list + "]"
+	}
+
+	return strings.TrimSpace(out + " " + t.title)
 }
 
 // extras are what a reminder has and an event has no place for.

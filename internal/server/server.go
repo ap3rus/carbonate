@@ -112,7 +112,16 @@ func Serve(ctx context.Context, conn *proton.Conn, opts Options) error {
 			calendars.Schedule(func(ctx context.Context) ([]string, error) { return calendar.Addresses(ctx, conn) })
 		}
 
-		calendars.Reminders(os.Getenv("CARBONATE_REMINDERS"))
+		// Beside the addresses, and lost with them at worst: every reminder is
+		// then in one list.
+		listsFile := ""
+		if opts.Paths != "" {
+			listsFile = filepath.Join(filepath.Dir(opts.Paths), "reminder-lists.json")
+		}
+
+		if err := calendars.Reminders(os.Getenv("CARBONATE_REMINDERS"), listsFile); err != nil {
+			fmt.Fprintf(out, "carbonate: %v\n", err)
+		}
 
 		addressBook := carddav.New(carddav.NewStore(conn, activity))
 

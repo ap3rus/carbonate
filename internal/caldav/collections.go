@@ -224,7 +224,8 @@ func (b *Backend) create(ctx context.Context, p string, props collectionProps) e
 	// Proton Calendar holds events and nothing else. macOS asks every CalDAV
 	// account for a list to keep reminders in, and making one would leave a
 	// calendar in Proton that can never hold what it was made for.
-	if !props.holdsEvents() {
+	// With a calendar set aside for reminders, it becomes a list in that.
+	if !props.holdsEvents() && b.lists.name == "" {
 		return refuse(http.StatusForbidden, "Proton Calendar holds events only, not %s", strings.Join(props.components, ", "))
 	}
 
@@ -259,6 +260,10 @@ func (b *Backend) create(ctx context.Context, p string, props collectionProps) e
 	color := ""
 	if props.color != nil {
 		color = *props.color
+	}
+
+	if !props.holdsEvents() {
+		return b.createList(segment, name, color)
 	}
 
 	id, err := b.store.CreateCalendar(ctx, name, color)
@@ -314,7 +319,13 @@ func (b *Backend) servePropPatch(w http.ResponseWriter, r *http.Request) bool {
 	}
 
 	if name != nil || props.color != nil {
-		if err := b.store.UpdateCalendar(r.Context(), id, name, props.color); err != nil {
+		// A list has its own name and colour, and not those of the calendar.
+		change := func() error { return b.store.UpdateCalendar(r.Context(), id, name, props.color) }
+		if segment := calendarSegment(r.URL.Path); b.isList(segment) {
+			change = func() error { return b.lists.change(segment, name, props.color) }
+		}
+
+		if err := change(); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 
 			return true
@@ -388,17 +399,8 @@ func loadPaths(file string) (*paths, error) {
 		return p, nil
 	}
 
-	raw, err := os.ReadFile(file)
-	if errors.Is(err, os.ErrNotExist) {
-		return p, nil
-	}
-
-	if err != nil {
+	if err := loadJSON(file, &p.byID); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return p, fmt.Errorf("reading calendar addresses: %w", err)
-	}
-
-	if err := json.Unmarshal(raw, &p.byID); err != nil {
-		return p, fmt.Errorf("reading calendar addresses from %s: %w", file, err)
 	}
 
 	return p, nil
@@ -461,19 +463,36 @@ func (p *paths) keep(ids map[string]bool, version int) {
 	}
 }
 
-// save writes the addresses out, replacing the file whole so that a crash
-// mid-write cannot leave half of one behind.
 func (p *paths) save() error {
 	if p.file == "" {
 		return nil
 	}
 
-	raw, err := json.MarshalIndent(p.byID, "", "  ")
+	return saveJSON(p.file, p.byID)
+}
+
+func loadJSON(file string, into any) error {
+	raw, err := os.ReadFile(file)
 	if err != nil {
 		return err
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(p.file), ".calendar-paths-*")
+	if err := json.Unmarshal(raw, into); err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+
+	return nil
+}
+
+// saveJSON writes a file, replacing it whole so that a crash mid-write cannot
+// leave half of one behind.
+func saveJSON(file string, what any) error {
+	raw, err := json.MarshalIndent(what, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(file), "."+filepath.Base(file)+"-*")
 	if err != nil {
 		return err
 	}
@@ -489,5 +508,5 @@ func (p *paths) save() error {
 		return err
 	}
 
-	return os.Rename(tmp.Name(), p.file)
+	return os.Rename(tmp.Name(), file)
 }

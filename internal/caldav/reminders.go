@@ -11,31 +11,11 @@ import (
 	"github.com/develonrails/carbonate/internal/calendar"
 )
 
-// Reminders serves the calendar with the given name as a list of reminders
-// instead. How one is kept in an event is in internal/calendar/reminder.go.
-//
-// A client takes a calendar for a list when it says it holds to-dos, so that
-// is all it is told. An empty name leaves every calendar a calendar.
-func (b *Backend) Reminders(name string) {
-	b.reminders = strings.TrimSpace(name)
-}
-
-func (b *Backend) namesReminders(name string) bool {
-	return b.reminders != "" && strings.EqualFold(strings.TrimSpace(name), b.reminders)
-}
-
-func (b *Backend) isList(segment string) bool {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-
-	return b.lists[segment]
-}
-
 // object renders the events sharing a UID as what their calendar is served as.
 func (b *Backend) object(segment string, events []calendar.Event) (caldav.CalendarObject, error) {
 	obj, err := group(segment, events)
 	if err == nil && b.isList(segment) {
-		obj.Data = calendar.ToReminders(obj.Data)
+		obj.Data = calendar.ToReminders(obj.Data, b.lists.has)
 	}
 
 	return obj, err

@@ -22,7 +22,10 @@ func TestCalendarIsServedAsReminders(t *testing.T) {
 	}}
 
 	b := New(fake, nil)
-	b.Reminders("My Reminders")
+
+	if err := b.Reminders("My Reminders", ""); err != nil {
+		t.Fatal(err)
+	}
 
 	send := func(method, target, body string) (int, string) {
 		t.Helper()
